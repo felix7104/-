@@ -1,0 +1,6 @@
+{
+  "name": "홈런 공인중개사무소",
+  "description": "서울시 송파구 잠실동 트리지움상가 1층 161호 소재 홈런 공인중개사무소(대표 김윤영). 잠실 1, 2, 3, 4, 5단지 매매·전월세·재건축 전문 매물 안내 및 간편 상담 문의.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

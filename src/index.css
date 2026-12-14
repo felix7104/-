@@ -1,0 +1,110 @@
+@import "tailwindcss";
+
+@theme {
+  --font-serif-kr: "Noto Serif KR", Georgia, "Batang", serif;
+  --font-sans-kr: "Noto Sans KR", -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
+  --font-sans: "Noto Sans KR", -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
+
+  --color-beige-50: #faf8f4;
+  --color-beige-100: #f6f2ea;
+  --color-beige-200: #efe9dd;
+  --color-beige-300: #e3dac9;
+  --color-beige-400: #cdc1ac;
+
+  --color-forest-950: #16281e;
+  --color-forest-900: #1e3528;
+  --color-forest-800: #274736;
+  --color-forest-700: #335b46;
+  --color-forest-600: #486f5a;
+  --color-forest-500: #5c7c69;
+  --color-forest-200: #d5e0d8;
+  --color-forest-100: #e8efe9;
+
+  --color-ink-900: #1d2420;
+  --color-ink-700: #3d4741;
+  --color-ink-500: #606c65;
+}
+
+@layer base {
+  html {
+    scroll-behavior: smooth;
+    font-family: var(--font-sans-kr);
+    background-color: var(--color-beige-100);
+    color: var(--color-ink-900);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    word-break: keep-all;
+  }
+
+  h1, h2, h3, .font-editorial {
+    font-family: var(--font-serif-kr);
+    text-wrap: balance;
+  }
+
+  button, a, input, select, textarea {
+    outline-color: var(--color-forest-800);
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.hero-red-bloom {
+  background: radial-gradient(
+    circle,
+    rgba(220, 38, 38, 0.44) 0%,
+    rgba(239, 68, 68, 0.26) 32%,
+    rgba(225, 29, 72, 0.12) 56%,
+    rgba(220, 38, 38, 0) 76%
+  );
+}
+
+@keyframes slow-window-zoom {
+  0%,
+  100% {
+    transform: scale(1);
+  }
+  50% {
+    transform: scale(1.28);
+  }
+}
+
+.animate-window-zoom {
+  transform-origin: 50% 42%;
+  animation: slow-window-zoom 48s cubic-bezier(0.37, 0, 0.63, 1) infinite;
+  will-change: transform;
+}
+
+@keyframes hero-drone-flight {
+  0%,
+  100% {
+    transform: translate3d(-1.5%, -4%, 0) scale(1.16) rotate(-0.3deg);
+  }
+  25% {
+    transform: translate3d(0.6%, 0.6%, 0) scale(1.19) rotate(0.2deg);
+  }
+  50% {
+    transform: translate3d(1.6%, 4.6%, 0) scale(1.22) rotate(0.35deg);
+  }
+  75% {
+    transform: translate3d(-0.4%, 0.4%, 0) scale(1.19) rotate(-0.15deg);
+  }
+}
+
+.animate-hero-drone {
+  transform-origin: 50% 50%;
+  animation: hero-drone-flight 20s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+  will-change: transform;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
