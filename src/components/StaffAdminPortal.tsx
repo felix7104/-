@@ -1,4 +1,4 @@
-import { FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
+import { FormEvent, KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Check,
@@ -180,10 +180,41 @@ export function StaffAdminPortal({
   onClosePortal,
 }: StaffAdminPortalProps) {
   // Auth token kept strictly in React memory (never localStorage/sessionStorage)
+  // Passcode must always be entered fresh and never saved/autofilled by browser password managers
   const [token, setToken] = useState<string | null>(null);
   const [passwordInput, setPasswordInput] = useState('');
+  const [passcodeFieldKey, setPasscodeFieldKey] = useState(() =>
+    Math.random().toString(36).slice(2, 10)
+  );
+  const [passcodeUnlocked, setPasscodeUnlocked] = useState(false);
+  const passcodeInputRef = useRef<HTMLInputElement | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
   const [authSubmitting, setAuthSubmitting] = useState(false);
+
+  const supportsWebkitTextSecurity = useMemo(() => {
+    if (typeof window === 'undefined' || typeof CSS === 'undefined' || typeof CSS.supports !== 'function') {
+      return true;
+    }
+    return CSS.supports('-webkit-text-security', 'disc');
+  }, []);
+
+  const resetPasscodeField = useCallback(() => {
+    setPasswordInput('');
+    setPasscodeUnlocked(false);
+    setPasscodeFieldKey(Math.random().toString(36).slice(2, 10));
+    if (passcodeInputRef.current) {
+      passcodeInputRef.current.value = '';
+    }
+  }, []);
+
+  useEffect(() => {
+    resetPasscodeField();
+    return () => {
+      if (passcodeInputRef.current) {
+        passcodeInputRef.current.value = '';
+      }
+    };
+  }, [resetPasscodeField]);
 
   // Admin workspace tabs
   const [activeTab, setActiveTab] = useState<'inquiries' | 'listings'>('inquiries');
@@ -331,42 +362,84 @@ export function StaffAdminPortal({
     }
   }, [token, fetchInquiries, fetchAdminListings, fetchNeonetStatus]);
 
-  const handleLogin = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
+  const handlePasscodeChange = (nextDisplayValue: string) => {
+    if (supportsWebkitTextSecurity) {
+      setPasswordInput(nextDisplayValue);
+      return;
+    }
+    // Fallback character-by-character masking for browsers without -webkit-text-security
+    const prev = passwordInput;
+    if (nextDisplayValue.length === 0) {
+      setPasswordInput('');
+      return;
+    }
+    if (nextDisplayValue.length < prev.length) {
+      setPasswordInput(prev.slice(0, nextDisplayValue.length));
+      return;
+    }
+    const added = nextDisplayValue.replace(/•/g, '');
+    if (added.length > 0) {
+      setPasswordInput(prev + added);
+    }
+  };
+
+  const handleLogin = async () => {
     setAuthError(null);
 
-    if (!passwordInput.trim()) {
+    const submittedCode = passwordInput.trim();
+    if (!submittedCode) {
       setAuthError('접근 불가: 관리자 비밀번호를 입력해 주세요.');
       return;
     }
+
+    // Clear DOM input immediately before network call so browser managers never capture a filled value
+    resetPasscodeField();
 
     setAuthSubmitting(true);
     try {
       const res = await fetch('/api/admin/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ password: passwordInput.trim() }),
+        body: JSON.stringify({ password: submittedCode }),
       });
       const data = (await res.json().catch(() => ({}))) as { token?: string; error?: string };
       if (!res.ok || !data.token) {
-        setPasswordInput('');
+        resetPasscodeField();
         setAuthError(data.error || '접근 불가: 비밀번호가 일치하지 않습니다.');
         return;
       }
       setToken(data.token);
-      setPasswordInput('');
+      resetPasscodeField();
     } catch {
+      resetPasscodeField();
       setAuthError('서버와 통신하지 못했습니다.');
     } finally {
       setAuthSubmitting(false);
     }
   };
 
+  const handlePasscodeKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      void handleLogin();
+    }
+  };
+
   const handleLogout = () => {
     setToken(null);
+    resetPasscodeField();
     setInquiries([]);
     setEditingForm(null);
     setAuthError(null);
+  };
+
+  const handleClosePortalClean = () => {
+    setToken(null);
+    resetPasscodeField();
+    setInquiries([]);
+    setEditingForm(null);
+    setAuthError(null);
+    onClosePortal();
   };
 
   const handleUpdateInquiry = async (
@@ -624,7 +697,7 @@ export function StaffAdminPortal({
             </span>
             <button
               type="button"
-              onClick={onClosePortal}
+              onClick={handleClosePortalClean}
               className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium text-forest-900 bg-beige-100 hover:bg-beige-200 border border-beige-300 rounded-md transition-colors cursor-pointer whitespace-nowrap"
             >
               <ArrowLeft className="w-4 h-4" />
@@ -635,7 +708,7 @@ export function StaffAdminPortal({
 
         <main className="flex-1 flex items-center justify-center px-6 py-16">
           <div className="w-full max-w-md bg-beige-50 border border-beige-300 rounded-lg p-8 sm:p-10">
-            <form onSubmit={handleLogin} className="space-y-6">
+            <div role="region" aria-label="관리자 인증" className="space-y-6">
               <div>
                 <p className="inline-flex items-center gap-1.5 text-xs font-semibold text-forest-700 mb-2">
                   <Lock className="w-3.5 h-3.5" />
@@ -645,25 +718,47 @@ export function StaffAdminPortal({
                   관리자 로그인
                 </h1>
                 <p className="mt-2 text-sm text-ink-700 leading-relaxed">
-                  관계자 전용 페이지입니다. 비밀번호가 일치하지 않으면 접근할 수 없습니다.
+                  관계자 전용 페이지입니다. 보안을 위해 매 입장 시 관리자 비밀번호를 직접 입력해 주세요.
                 </p>
               </div>
 
               <div>
                 <label
-                  htmlFor="staff-login-password"
+                  htmlFor={`staff-entry-${passcodeFieldKey}`}
                   className="block text-sm font-medium text-forest-950 mb-1.5"
                 >
                   관리자 비밀번호
                 </label>
                 <input
-                  id="staff-login-password"
-                  type="password"
-                  autoComplete="current-password"
-                  value={passwordInput}
-                  onChange={(e) => setPasswordInput(e.target.value)}
+                  key={passcodeFieldKey}
+                  ref={passcodeInputRef}
+                  id={`staff-entry-${passcodeFieldKey}`}
+                  name={`staff-entry-${passcodeFieldKey}`}
+                  type="text"
+                  inputMode="text"
+                  autoComplete="off"
+                  autoCorrect="off"
+                  autoCapitalize="off"
+                  spellCheck={false}
+                  readOnly={!passcodeUnlocked}
+                  data-lpignore="true"
+                  data-1p-ignore="true"
+                  data-bwignore="true"
+                  data-form-type="other"
+                  value={
+                    supportsWebkitTextSecurity
+                      ? passwordInput
+                      : '•'.repeat(passwordInput.length)
+                  }
+                  onFocus={() => setPasscodeUnlocked(true)}
+                  onMouseDown={() => setPasscodeUnlocked(true)}
+                  onTouchStart={() => setPasscodeUnlocked(true)}
+                  onChange={(e) => handlePasscodeChange(e.target.value)}
+                  onKeyDown={handlePasscodeKeyDown}
                   placeholder="비밀번호를 입력해 주세요"
-                  className="w-full px-4 py-2.5 text-sm bg-beige-100 border border-beige-300 rounded-md text-ink-900 focus:border-forest-700 focus:outline-none"
+                  className={`w-full px-4 py-2.5 text-sm bg-beige-100 border border-beige-300 rounded-md text-ink-900 focus:border-forest-700 focus:outline-none ${
+                    supportsWebkitTextSecurity ? 'staff-masked-input' : ''
+                  }`}
                 />
               </div>
 
@@ -677,13 +772,14 @@ export function StaffAdminPortal({
               )}
 
               <button
-                type="submit"
+                type="button"
+                onClick={() => void handleLogin()}
                 disabled={authSubmitting}
                 className="w-full py-3 px-5 text-sm font-medium text-beige-50 bg-forest-800 hover:bg-forest-900 disabled:opacity-60 rounded-md transition-colors cursor-pointer"
               >
                 {authSubmitting ? '확인 중...' : '관리자 페이지 입장'}
               </button>
-            </form>
+            </div>
           </div>
         </main>
       </div>
@@ -711,7 +807,7 @@ export function StaffAdminPortal({
           <div className="flex items-center gap-2.5 shrink-0">
             <button
               type="button"
-              onClick={onClosePortal}
+              onClick={handleClosePortalClean}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs sm:text-sm font-medium text-beige-100 bg-forest-900 hover:bg-forest-800 border border-forest-700 rounded-md transition-colors cursor-pointer whitespace-nowrap"
             >
               <ArrowLeft className="w-4 h-4" />
