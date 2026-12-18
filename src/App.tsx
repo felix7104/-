@@ -123,25 +123,6 @@ export default function App() {
   useEffect(() => {
     void loadListings();
     void loadNeonetListings(false);
-
-    // Automatically keep deployed homepage listings synced every 10 minutes
-    const autoSyncTimer = window.setInterval(() => {
-      if (document.visibilityState === 'visible') {
-        void loadNeonetListings(false);
-      }
-    }, 10 * 60 * 1000);
-
-    const handleVisibilityChange = () => {
-      if (document.visibilityState === 'visible') {
-        void loadNeonetListings(false);
-      }
-    };
-    document.addEventListener('visibilitychange', handleVisibilityChange);
-
-    return () => {
-      window.clearInterval(autoSyncTimer);
-      document.removeEventListener('visibilitychange', handleVisibilityChange);
-    };
   }, [loadListings, loadNeonetListings]);
 
   useEffect(() => {

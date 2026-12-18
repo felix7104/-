@@ -52,7 +52,7 @@ interface NeonetAdminStatus {
   count: number;
   syncedAt: string;
   nextAutoSyncAt: string;
-  lastSyncType: 'auto-07am' | 'auto-interval' | 'manual-public' | 'manual-admin';
+  lastSyncType: 'auto-scheduled' | 'auto-07am' | 'manual-public' | 'manual-admin';
   dealBreakdown: { 매매: number; 전세: number; 월세: number };
 }
 
@@ -837,7 +837,7 @@ export function StaffAdminPortal({
           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
             <div className="space-y-1">
               <p className="text-xs font-semibold text-forest-700">
-                부동산뱅크 매물 동기화 · 10분 주기 및 매일 오전 07:00 (KST) 자동 갱신
+                부동산뱅크 매물 동기화 · 매일 07:00 · 12:00 · 16:00 (KST) 자동 갱신
               </p>
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-ink-700 tabular-nums">
                 {neonetStatus ? (
@@ -856,9 +856,7 @@ export function StaffAdminPortal({
                         ? '관리자 수동'
                         : neonetStatus.lastSyncType === 'manual-public'
                           ? '홈페이지 수동'
-                          : neonetStatus.lastSyncType === 'auto-interval'
-                            ? '자동 동기화'
-                            : '07:00 자동'}
+                          : '정기 자동'}
                       )
                     </span>
                     {neonetStatus.nextAutoSyncAt && (

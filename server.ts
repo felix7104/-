@@ -448,8 +448,7 @@ const NEONET_DETAIL_BASE_URL =
   `https://${NEONET_HOST}/novo-agency-home/view/offerings/OfferingsDetail.neo`;
 const NEONET_MAX_PAGES_PER_TYPE = 15;
 const KST_OFFSET_MS = 9 * 60 * 60 * 1000;
-const DAY_MS = 24 * 60 * 60 * 1000;
-const NEONET_AUTO_REFRESH_TTL_MS = 10 * 60 * 1000; // Auto-sync every 10 minutes + daily 07:00 KST
+const DAILY_AUTO_SYNC_HOURS_KST = [7, 12, 16] as const;
 const PUBLIC_MANUAL_REFRESH_COOLDOWN_MS = 15 * 1000; // Prevent upstream abuse on public manual refresh
 
 const COMPLEX_IMAGES: Record<ComplexId, string> = {
@@ -465,7 +464,7 @@ const COMPLEX_IMAGES: Record<ComplexId, string> = {
 };
 
 const NEONET_CACHE_VERSION = 4;
-type NeonetSyncType = 'auto-07am' | 'auto-interval' | 'manual-public' | 'manual-admin';
+type NeonetSyncType = 'auto-scheduled' | 'manual-public' | 'manual-admin';
 type NeonetOfferGbn = 'P' | 'L' | 'M';
 
 interface NeonetCacheState {
@@ -486,24 +485,38 @@ function formatKstTimestamp(ms: number): string {
   return `${y}.${m}.${d} ${hh}:${mm}`;
 }
 
-function getSevenAmKstBounds(nowMs: number): {
-  mostRecentSevenAmMs: number;
-  nextSevenAmMs: number;
+function getScheduledSyncBoundsKst(nowMs: number): {
+  mostRecentSlotMs: number;
+  nextSlotMs: number;
 } {
   const kst = new Date(nowMs + KST_OFFSET_MS);
-  const todaySevenAmMs =
-    Date.UTC(kst.getUTCFullYear(), kst.getUTCMonth(), kst.getUTCDate(), 7, 0, 0, 0) -
-    KST_OFFSET_MS;
-  if (nowMs >= todaySevenAmMs) {
-    return {
-      mostRecentSevenAmMs: todaySevenAmMs,
-      nextSevenAmMs: todaySevenAmMs + DAY_MS,
-    };
+  const year = kst.getUTCFullYear();
+  const month = kst.getUTCMonth();
+  const date = kst.getUTCDate();
+
+  const makeKstSlotMs = (dayOffset: number, hour: number) =>
+    Date.UTC(year, month, date + dayOffset, hour, 0, 0, 0) - KST_OFFSET_MS;
+
+  const todaySlots = DAILY_AUTO_SYNC_HOURS_KST.map((h) => makeKstSlotMs(0, h));
+  const yesterdayLastSlotMs = makeKstSlotMs(
+    -1,
+    DAILY_AUTO_SYNC_HOURS_KST[DAILY_AUTO_SYNC_HOURS_KST.length - 1]
+  );
+  const tomorrowFirstSlotMs = makeKstSlotMs(1, DAILY_AUTO_SYNC_HOURS_KST[0]);
+
+  let mostRecentSlotMs = yesterdayLastSlotMs;
+  let nextSlotMs = tomorrowFirstSlotMs;
+
+  for (const slotMs of todaySlots) {
+    if (slotMs <= nowMs) {
+      mostRecentSlotMs = slotMs;
+    } else {
+      nextSlotMs = slotMs;
+      break;
+    }
   }
-  return {
-    mostRecentSevenAmMs: todaySevenAmMs - DAY_MS,
-    nextSevenAmMs: todaySevenAmMs,
-  };
+
+  return { mostRecentSlotMs, nextSlotMs };
 }
 
 function loadNeonetCacheFromDisk(): NeonetCacheState | null {
@@ -527,11 +540,9 @@ function loadNeonetCacheFromDisk(): NeonetCacheState | null {
           ? parsed.syncedAtLabel
           : formatKstTimestamp(parsed.fetchedAt),
       lastSyncType:
-        parsed.lastSyncType === 'manual-admin' ||
-        parsed.lastSyncType === 'manual-public' ||
-        parsed.lastSyncType === 'auto-interval'
+        parsed.lastSyncType === 'manual-admin' || parsed.lastSyncType === 'manual-public'
           ? parsed.lastSyncType
-          : 'auto-07am',
+          : 'auto-scheduled',
     };
   } catch {
     return null;
@@ -555,8 +566,7 @@ function persistNeonetCache(cache: NeonetCacheState): void {
 let neonetCache: NeonetCacheState | null = loadNeonetCacheFromDisk();
 let neonetInFlightSync: Promise<NeonetCacheState> | null = null;
 let lastPublicManualSyncMs = 0;
-let dailyNeonetTimer: ReturnType<typeof setTimeout> | null = null;
-let periodicNeonetTimer: ReturnType<typeof setInterval> | null = null;
+let scheduledNeonetTimer: ReturnType<typeof setTimeout> | null = null;
 
 function decodeHtmlEntities(input: string): string {
   return input
@@ -1205,64 +1215,41 @@ async function runNeonetSync(syncType: NeonetSyncType): Promise<NeonetCacheState
 
 async function getScheduledNeonetListings(forceRefresh = false): Promise<NeonetCacheState> {
   const now = Date.now();
-  const { mostRecentSevenAmMs } = getSevenAmKstBounds(now);
+  const { mostRecentSlotMs } = getScheduledSyncBoundsKst(now);
   const cached = neonetCache;
 
   if (forceRefresh) {
     return runNeonetSync('manual-public');
   }
 
-  const isBeforeTodaySevenAm = !cached || cached.fetchedAt < mostRecentSevenAmMs;
-  const isOlderThanAutoTtl = !cached || now - cached.fetchedAt >= NEONET_AUTO_REFRESH_TTL_MS;
-
-  if (!cached || cached.listings.length === 0 || isBeforeTodaySevenAm) {
-    return runNeonetSync('auto-07am');
-  }
-  if (isOlderThanAutoTtl) {
-    try {
-      return await runNeonetSync('auto-interval');
-    } catch (err) {
-      console.warn('Auto-interval Neonet refresh failed, serving cached listings:', err);
-      return cached;
-    }
+  if (!cached || cached.listings.length === 0 || cached.fetchedAt < mostRecentSlotMs) {
+    return runNeonetSync('auto-scheduled');
   }
   return cached;
 }
 
-function scheduleDailySevenAmNeonetSync(): void {
-  if (dailyNeonetTimer) {
-    clearTimeout(dailyNeonetTimer);
-    dailyNeonetTimer = null;
+function scheduleNextAutoNeonetSync(): void {
+  if (scheduledNeonetTimer) {
+    clearTimeout(scheduledNeonetTimer);
+    scheduledNeonetTimer = null;
   }
   const now = Date.now();
-  const { nextSevenAmMs } = getSevenAmKstBounds(now);
-  const delayMs = Math.max(1000, nextSevenAmMs - now + 1000);
+  const { nextSlotMs } = getScheduledSyncBoundsKst(now);
+  const delayMs = Math.max(1000, nextSlotMs - now + 1000);
 
-  dailyNeonetTimer = setTimeout(async () => {
+  scheduledNeonetTimer = setTimeout(async () => {
     try {
-      await runNeonetSync('auto-07am');
+      await runNeonetSync('auto-scheduled');
     } catch (err) {
-      console.warn('Scheduled 07:00 KST Neonet sync failed, will retry on next request:', err);
+      console.warn('Scheduled (07/12/16 KST) Neonet sync failed, will retry on next request:', err);
     } finally {
-      scheduleDailySevenAmNeonetSync();
+      scheduleNextAutoNeonetSync();
     }
   }, delayMs);
 
   // Do not keep process alive on shutdown solely because of background timer
-  if (typeof dailyNeonetTimer.unref === 'function') {
-    dailyNeonetTimer.unref();
-  }
-
-  // Also keep a lightweight 10-minute background auto-sync while the server instance is warm
-  if (!periodicNeonetTimer) {
-    periodicNeonetTimer = setInterval(() => {
-      void runNeonetSync('auto-interval').catch((err) => {
-        console.warn('Periodic 10-min Neonet sync failed:', err);
-      });
-    }, NEONET_AUTO_REFRESH_TTL_MS);
-    if (typeof periodicNeonetTimer.unref === 'function') {
-      periodicNeonetTimer.unref();
-    }
+  if (typeof scheduledNeonetTimer.unref === 'function') {
+    scheduledNeonetTimer.unref();
   }
 }
 
@@ -1279,8 +1266,8 @@ async function startServer() {
     next();
   });
 
-  // Start daily 07:00 KST + 10-minute automatic sync scheduler and warm cache on boot
-  scheduleDailySevenAmNeonetSync();
+  // Start daily 07:00, 12:00, 16:00 KST automatic sync scheduler and ensure latest slot is warm
+  scheduleNextAutoNeonetSync();
   void getScheduledNeonetListings().catch((err) => {
     console.warn('Initial Neonet warmup sync failed, will retry on request:', err);
   });
@@ -1294,7 +1281,7 @@ async function startServer() {
     res.json({ listings: publicListings });
   });
 
-  // Public API: Get auto-synchronized Neonet offerings (supports ?refresh=1 for manual sync with short cooldown)
+  // Public API: Get scheduled (07/12/16 KST) synchronized Neonet offerings (supports ?refresh=1 for manual sync)
   app.get('/api/neonet-listings', async (req, res) => {
     const wantsManualRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
     try {
@@ -1312,12 +1299,12 @@ async function startServer() {
       }
 
       const publicNeonet = applyNeonetOverrides(result.listings, false);
-      const { nextSevenAmMs } = getSevenAmKstBounds(Date.now());
+      const { nextSlotMs } = getScheduledSyncBoundsKst(Date.now());
       res.json({
         listings: publicNeonet,
         count: publicNeonet.length,
         syncedAt: result.syncedAtLabel,
-        nextAutoSyncAt: formatKstTimestamp(nextSevenAmMs),
+        nextAutoSyncAt: formatKstTimestamp(nextSlotMs),
         lastSyncType: result.lastSyncType,
         sourceUrl: NEONET_HOME_URL,
       });
@@ -1424,11 +1411,11 @@ async function startServer() {
     try {
       const result = await getScheduledNeonetListings();
       const effectiveListings = applyNeonetOverrides(result.listings, false);
-      const { nextSevenAmMs } = getSevenAmKstBounds(Date.now());
+      const { nextSlotMs } = getScheduledSyncBoundsKst(Date.now());
       res.json({
         count: effectiveListings.length,
         syncedAt: result.syncedAtLabel,
-        nextAutoSyncAt: formatKstTimestamp(nextSevenAmMs),
+        nextAutoSyncAt: formatKstTimestamp(nextSlotMs),
         lastSyncType: result.lastSyncType,
         dealBreakdown: summarizeNeonetDeals(effectiveListings),
       });
@@ -1442,12 +1429,12 @@ async function startServer() {
     try {
       const result = await runNeonetSync('manual-admin');
       const publicNeonet = applyNeonetOverrides(result.listings, false);
-      const { nextSevenAmMs } = getSevenAmKstBounds(Date.now());
+      const { nextSlotMs } = getScheduledSyncBoundsKst(Date.now());
       res.json({
         listings: publicNeonet,
         count: publicNeonet.length,
         syncedAt: result.syncedAtLabel,
-        nextAutoSyncAt: formatKstTimestamp(nextSevenAmMs),
+        nextAutoSyncAt: formatKstTimestamp(nextSlotMs),
         lastSyncType: result.lastSyncType,
         dealBreakdown: summarizeNeonetDeals(publicNeonet),
       });

@@ -542,7 +542,7 @@ export function PropertyListingsSection({
                 <span className="text-[14px] font-bold text-ink-500 tabular-nums">
                   {neonetLoading
                     ? '부동산뱅크 실시간 매물 동기화 중...'
-                    : `자동 동기화 (최근 ${neonetSyncedAt})`}
+                    : `매일 07·12·16시 자동 동기화 (최근 ${neonetSyncedAt})`}
                 </span>
               </>
             )}
