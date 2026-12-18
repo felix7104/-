@@ -1,15 +1,34 @@
 import 'dotenv/config';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import express from 'express';
 import type { NextFunction, Request, Response } from 'express';
-import { createServer as createViteServer } from 'vite';
 import type { ComplexId, DealType, PropertyListing } from './src/data/jamsilData.ts';
 
-const PORT = 3000;
+const IS_PRODUCTION = process.env.NODE_ENV === 'production';
+const PORT = IS_PRODUCTION ? Number(process.env.PORT) || 3000 : 3000;
 const ROOT_DIR = process.cwd();
-const DATA_DIR = path.resolve(ROOT_DIR, 'data');
+
+function resolveWritableDataDir(): string {
+  const preferred = path.resolve(ROOT_DIR, 'data');
+  try {
+    fs.mkdirSync(preferred, { recursive: true });
+    fs.accessSync(preferred, fs.constants.W_OK);
+    return preferred;
+  } catch {
+    const fallback = path.resolve(os.tmpdir(), 'homerun-realty-data');
+    try {
+      fs.mkdirSync(fallback, { recursive: true });
+    } catch {
+      // Fall back to in-memory only if tmpdir is also restricted
+    }
+    return fallback;
+  }
+}
+
+const DATA_DIR = resolveWritableDataDir();
 const STORE_PATH = path.resolve(DATA_DIR, 'store.json');
 const NEONET_CACHE_PATH = path.resolve(DATA_DIR, 'neonet-cache.json');
 
@@ -28,6 +47,7 @@ const VALID_COMPLEX_IDS: ReadonlySet<string> = new Set([
   '3단지',
   '4단지',
   '5단지',
+  '그외 아파트',
   '오피스텔',
   '상가',
   '빌라',
@@ -38,6 +58,7 @@ const COMPLEX_NAMES: Record<ComplexId, string> = {
   '3단지': '잠실 3단지 트리지움',
   '4단지': '잠실 4단지 레이크팰리스',
   '5단지': '잠실 5단지 주공5단지',
+  '그외 아파트': '그외 아파트',
   오피스텔: '오피스텔',
   상가: '상가',
   빌라: '빌라',
@@ -119,22 +140,23 @@ function sanitizeDeletedNeonetIds(raw: unknown): string[] {
 }
 
 function ensureStoreFile(): StoreData {
-  if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
-  }
-  if (!fs.existsSync(STORE_PATH)) {
-    const initial: StoreData = {
-      adminPasswordHash: null,
-      listings: [],
-      inquiries: [],
-      neonetOverrides: {},
-      deletedNeonetIds: [],
-    };
-    fs.writeFileSync(STORE_PATH, JSON.stringify(initial, null, 2), 'utf8');
-    return initial;
-  }
+  const initial: StoreData = {
+    adminPasswordHash: null,
+    listings: [],
+    inquiries: [],
+    neonetOverrides: {},
+    deletedNeonetIds: [],
+  };
 
   try {
+    if (!fs.existsSync(DATA_DIR)) {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+    }
+    if (!fs.existsSync(STORE_PATH)) {
+      fs.writeFileSync(STORE_PATH, JSON.stringify(initial, null, 2), 'utf8');
+      return initial;
+    }
+
     const raw = fs.readFileSync(STORE_PATH, 'utf8');
     const parsed = JSON.parse(raw) as Partial<StoreData>;
     return {
@@ -146,30 +168,26 @@ function ensureStoreFile(): StoreData {
       deletedNeonetIds: sanitizeDeletedNeonetIds(parsed.deletedNeonetIds),
     };
   } catch {
-    const fallback: StoreData = {
-      adminPasswordHash: null,
-      listings: [],
-      inquiries: [],
-      neonetOverrides: {},
-      deletedNeonetIds: [],
-    };
-    fs.writeFileSync(STORE_PATH, JSON.stringify(fallback, null, 2), 'utf8');
-    return fallback;
+    return initial;
   }
 }
 
 let store: StoreData = ensureStoreFile();
 
 function persistStore(): void {
-  if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
+  try {
+    if (!fs.existsSync(DATA_DIR)) {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+    }
+    const tmpPath = path.resolve(DATA_DIR, `store.${process.pid}.tmp`);
+    if (!tmpPath.startsWith(DATA_DIR + path.sep)) {
+      throw new Error('Invalid temporary store path');
+    }
+    fs.writeFileSync(tmpPath, JSON.stringify(store, null, 2), 'utf8');
+    fs.renameSync(tmpPath, STORE_PATH);
+  } catch (err) {
+    console.warn('Non-fatal: failed to persist store to disk, continuing in memory:', err);
   }
-  const tmpPath = path.resolve(DATA_DIR, `store.${process.pid}.tmp`);
-  if (!tmpPath.startsWith(DATA_DIR + path.sep)) {
-    throw new Error('Invalid temporary store path');
-  }
-  fs.writeFileSync(tmpPath, JSON.stringify(store, null, 2), 'utf8');
-  fs.renameSync(tmpPath, STORE_PATH);
 }
 
 function getEnvAdminPassword(): string | null {
@@ -312,6 +330,7 @@ function generateListingIdFromDong(
     '3단지': '3',
     '4단지': '4',
     '5단지': '5',
+    '그외 아파트': 'OA',
     오피스텔: 'OP',
     상가: 'SG',
     빌라: 'VL',
@@ -327,7 +346,7 @@ function validateAndBuildListing(
 ): { listing?: PropertyListing; error?: string } {
   const complexIdRaw = cleanString(body.complexId, 20);
   if (!VALID_COMPLEX_IDS.has(complexIdRaw)) {
-    return { error: '유효한 매물 구분(1~5단지/오피스텔/상가/빌라)을 선택해 주세요.' };
+    return { error: '유효한 매물 구분(1~5단지/그외 아파트/오피스텔/상가/빌라)을 선택해 주세요.' };
   }
   const complexId = complexIdRaw as ComplexId;
 
@@ -419,14 +438,19 @@ function validateAndBuildListing(
   return { listing };
 }
 
+const NEONET_HOST = 'smart0011.neonet.co.kr';
 const NEONET_AGENCY_CD = '0891468';
-const NEONET_LIST_BASE_URL =
-  'https://smart0011.neonet.co.kr/novo-agency-home/view/offerings/OfferingsList.neo';
+const NEONET_HOME_URL =
+  `https://${NEONET_HOST}/novo-agency-home/view/common/Home.neo?select_menu=M`;
+const NEONET_LIST_PATH = '/novo-agency-home/view/offerings/OfferingsList.neo';
+const NEONET_LIST_BASE_URL = `https://${NEONET_HOST}${NEONET_LIST_PATH}`;
 const NEONET_DETAIL_BASE_URL =
-  'https://smart0011.neonet.co.kr/novo-agency-home/view/offerings/OfferingsDetail.neo';
-const NEONET_MAX_PAGES_PER_TYPE = 6;
+  `https://${NEONET_HOST}/novo-agency-home/view/offerings/OfferingsDetail.neo`;
+const NEONET_MAX_PAGES_PER_TYPE = 15;
 const KST_OFFSET_MS = 9 * 60 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
+const NEONET_AUTO_REFRESH_TTL_MS = 10 * 60 * 1000; // Auto-sync every 10 minutes + daily 07:00 KST
+const PUBLIC_MANUAL_REFRESH_COOLDOWN_MS = 15 * 1000; // Prevent upstream abuse on public manual refresh
 
 const COMPLEX_IMAGES: Record<ComplexId, string> = {
   '1단지': '/src/assets/images/jamsil_park_walkway_1796711996072.jpg',
@@ -434,13 +458,14 @@ const COMPLEX_IMAGES: Record<ComplexId, string> = {
   '3단지': '/src/assets/images/jamsil_interior_living_1796711996139.jpg',
   '4단지': '/src/assets/images/hero_jamsil_seokchon_1796711994163.jpg',
   '5단지': '/src/assets/images/jamsil_hanriver_view_1796711996016.jpg',
+  '그외 아파트': '/src/assets/images/jamsil_interior_living_1796711996139.jpg',
   오피스텔: '/src/assets/images/jamsil_office_consultation_1796711996913.jpg',
   상가: '/src/assets/images/hero_jamsil_seokchon_1796711994163.jpg',
   빌라: '/src/assets/images/jamsil_interior_living_1796711996139.jpg',
 };
 
-const NEONET_CACHE_VERSION = 2;
-type NeonetSyncType = 'auto-07am' | 'manual-admin';
+const NEONET_CACHE_VERSION = 4;
+type NeonetSyncType = 'auto-07am' | 'auto-interval' | 'manual-public' | 'manual-admin';
 type NeonetOfferGbn = 'P' | 'L' | 'M';
 
 interface NeonetCacheState {
@@ -501,7 +526,12 @@ function loadNeonetCacheFromDisk(): NeonetCacheState | null {
         typeof parsed.syncedAtLabel === 'string'
           ? parsed.syncedAtLabel
           : formatKstTimestamp(parsed.fetchedAt),
-      lastSyncType: parsed.lastSyncType === 'manual-admin' ? 'manual-admin' : 'auto-07am',
+      lastSyncType:
+        parsed.lastSyncType === 'manual-admin' ||
+        parsed.lastSyncType === 'manual-public' ||
+        parsed.lastSyncType === 'auto-interval'
+          ? parsed.lastSyncType
+          : 'auto-07am',
     };
   } catch {
     return null;
@@ -524,7 +554,9 @@ function persistNeonetCache(cache: NeonetCacheState): void {
 
 let neonetCache: NeonetCacheState | null = loadNeonetCacheFromDisk();
 let neonetInFlightSync: Promise<NeonetCacheState> | null = null;
+let lastPublicManualSyncMs = 0;
 let dailyNeonetTimer: ReturnType<typeof setTimeout> | null = null;
+let periodicNeonetTimer: ReturnType<typeof setInterval> | null = null;
 
 function decodeHtmlEntities(input: string): string {
   return input
@@ -567,7 +599,12 @@ function mapNeonetCategory(
   rawName: string,
   sortLabel: string,
   offeringsGbn: string
-): { complexId: ComplexId; complexName: string; isNonApartment: boolean } | null {
+): {
+  complexId: ComplexId;
+  complexName: string;
+  isNonApartment: boolean;
+  isOtherApartment?: boolean;
+} | null {
   const normalizedName = rawName.replace(/\s+/g, '');
   const normalizedSort = sortLabel.replace(/\s+/g, '');
   const upperGbn = offeringsGbn.toUpperCase();
@@ -612,6 +649,23 @@ function mapNeonetCategory(
   }
   if (normalizedName.includes('5단지') || normalizedName.includes('주공5')) {
     return { complexId: '5단지', complexName: COMPLEX_NAMES['5단지'], isNonApartment: false };
+  }
+  if (
+    upperGbn === 'AT' ||
+    upperGbn === 'AP' ||
+    upperGbn === 'JS' ||
+    normalizedSort.includes('아파트') ||
+    normalizedSort.includes('주상복합') ||
+    normalizedSort.includes('재건축') ||
+    normalizedSort.includes('분양권') ||
+    normalizedName.length > 0
+  ) {
+    return {
+      complexId: '그외 아파트',
+      complexName: COMPLEX_NAMES['그외 아파트'],
+      isNonApartment: false,
+      isOtherApartment: true,
+    };
   }
   return null;
 }
@@ -685,6 +739,18 @@ function isValidOfferingsGbn(code: string): boolean {
   return /^[A-Z0-9]{2,4}$/.test(code);
 }
 
+function isValidAgencyCd(code: string): boolean {
+  return /^\d{4,12}$/.test(code);
+}
+
+function extractAgencyCdFromHtml(html: string): string {
+  const match = html.match(/agency_cd=(\d{4,12})/i);
+  if (match && isValidAgencyCd(match[1])) {
+    return match[1];
+  }
+  return NEONET_AGENCY_CD;
+}
+
 function extractNeonetSidebarTargets(
   html: string
 ): Array<{ offeringsGbn: string; offerGbn: NeonetOfferGbn }> {
@@ -699,8 +765,8 @@ function extractNeonetSidebarTargets(
     targets.push({ offeringsGbn: cleanGbn, offerGbn });
   };
 
-  // Discover all active offering category + deal links from BudongsanBank's left menu
-  const menuRegex = /OfferingsList\.neo\?([^"'<>]+)/gi;
+  // Discover all active offering category + deal links from BudongsanBank's Home/Sidebar menu
+  const menuRegex = /OfferingsList\.neo\?([^"'<> ]+)/gi;
   for (const match of html.matchAll(menuRegex)) {
     const query = decodeHtmlEntities(match[1] || '');
     const params = new URLSearchParams(query);
@@ -715,34 +781,40 @@ function extractNeonetSidebarTargets(
     }
   }
 
-  // Always ensure core apartment and officetel deal types are checked
-  for (const gbn of ['AT', 'OP']) {
-    for (const deal of ['P', 'L', 'M'] as const) {
-      addTarget(gbn, deal);
-    }
+  // Only fall back to default targets when sidebar discovery returned nothing
+  if (targets.length === 0) {
+    addTarget('AT', 'P');
+    addTarget('AT', 'L');
+    addTarget('AT', 'M');
+    addTarget('OP', 'L');
   }
 
   return targets;
 }
 
-async function fetchNeonetHtml(
-  offerGbn: NeonetOfferGbn,
-  offeringsGbn: string,
-  page: number,
-  attempt = 0
-): Promise<string> {
-  const safeOfferingsGbn = isValidOfferingsGbn(offeringsGbn.toUpperCase())
-    ? offeringsGbn.toUpperCase()
-    : 'AT';
-  const safePage = Number.isInteger(page) && page >= 1 && page <= NEONET_MAX_PAGES_PER_TYPE ? page : 1;
-  const url = `${NEONET_LIST_BASE_URL}?select_menu=A&offer_gbn=${offerGbn}&offerings_gbn=${safeOfferingsGbn}&agency_cd=${NEONET_AGENCY_CD}&page=${safePage}`;
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function fetchNeonetUrl(pathAndQuery: string, attempt = 0): Promise<string> {
+  if (!pathAndQuery.startsWith('/novo-agency-home/')) {
+    throw new Error('Disallowed Neonet path');
+  }
+  // On final retry, allow http fallback on allowlisted NEONET_HOST in case TLS handshake fails on a cloud egress node
+  const protocol = attempt >= 2 ? 'http' : 'https';
+  const url = `${protocol}://${NEONET_HOST}${pathAndQuery}`;
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 15000);
+  const timer = setTimeout(() => controller.abort(), 20000);
   try {
     const res = await fetch(url, {
+      redirect: 'follow',
       headers: {
         'User-Agent':
           'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+        Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+        'Accept-Language': 'ko-KR,ko;q=0.9,en-US;q=0.8,en;q=0.7',
+        Referer: NEONET_HOME_URL,
+        'Cache-Control': 'no-cache',
       },
       signal: controller.signal,
     });
@@ -750,15 +822,38 @@ async function fetchNeonetHtml(
       throw new Error(`Neonet upstream status ${res.status}`);
     }
     const buf = await res.arrayBuffer();
-    return new TextDecoder('euc-kr').decode(buf);
+    const contentType = (res.headers.get('content-type') || '').toLowerCase();
+    const decoderEncoding = contentType.includes('utf-8') ? 'utf-8' : 'euc-kr';
+    return new TextDecoder(decoderEncoding).decode(buf);
   } catch (err) {
-    if (attempt < 1) {
-      return fetchNeonetHtml(offerGbn, safeOfferingsGbn, safePage, attempt + 1);
+    if (attempt < 2) {
+      await sleep(300 * (attempt + 1));
+      return fetchNeonetUrl(pathAndQuery, attempt + 1);
     }
     throw err;
   } finally {
     clearTimeout(timer);
   }
+}
+
+async function fetchNeonetHomeHtml(): Promise<string> {
+  return fetchNeonetUrl('/novo-agency-home/view/common/Home.neo?select_menu=M');
+}
+
+async function fetchNeonetHtml(
+  offerGbn: NeonetOfferGbn,
+  offeringsGbn: string,
+  page: number,
+  agencyCd: string = NEONET_AGENCY_CD
+): Promise<string> {
+  const safeOfferingsGbn = isValidOfferingsGbn(offeringsGbn.toUpperCase())
+    ? offeringsGbn.toUpperCase()
+    : 'AT';
+  const safeAgencyCd = isValidAgencyCd(agencyCd) ? agencyCd : NEONET_AGENCY_CD;
+  const safePage =
+    Number.isInteger(page) && page >= 1 && page <= NEONET_MAX_PAGES_PER_TYPE ? page : 1;
+  const pathAndQuery = `${NEONET_LIST_PATH}?select_menu=A&offer_gbn=${offerGbn}&offerings_gbn=${safeOfferingsGbn}&agency_cd=${safeAgencyCd}&page=${safePage}`;
+  return fetchNeonetUrl(pathAndQuery);
 }
 
 function extractTd(html: string, className: string): string {
@@ -767,12 +862,19 @@ function extractTd(html: string, className: string): string {
   return m ? m[1] : '';
 }
 
+function resolveRowDealType(mTypeText: string, fallbackOfferGbn: NeonetOfferGbn): DealType {
+  if (mTypeText.includes('전세')) return '전세';
+  if (mTypeText.includes('월세') || mTypeText.includes('임대')) return '월세';
+  if (mTypeText.includes('매매')) return '매매';
+  return fallbackOfferGbn === 'P' ? '매매' : fallbackOfferGbn === 'L' ? '전세' : '월세';
+}
+
 function parseNeonetPageHtml(
   html: string,
   offerGbn: NeonetOfferGbn,
-  offeringsGbn: string
+  offeringsGbn: string,
+  agencyCd: string = NEONET_AGENCY_CD
 ): { items: PropertyListing[]; pageNumbers: number[] } {
-  const dealType: DealType = offerGbn === 'P' ? '매매' : offerGbn === 'L' ? '전세' : '월세';
   const pageNumbers = Array.from(
     new Set(
       Array.from(html.matchAll(/page=(\d+)/g))
@@ -791,6 +893,11 @@ function parseNeonetPageHtml(
   for (const match of html.matchAll(pairRegex)) {
     const row1Html = `<td class="m_type">${match[1] || ''}`;
     const row2Html = match[2] || '';
+
+    const typeLabel = stripTags(extractTd(row1Html, 'm_type'));
+    const dealType = resolveRowDealType(typeLabel, offerGbn);
+    const effectiveOfferGbn: NeonetOfferGbn =
+      dealType === '전세' ? 'L' : dealType === '월세' ? 'M' : 'P';
 
     const sortLabel = stripTags(extractTd(row1Html, 'm_sort'));
     const specHtml = extractTd(row1Html, 'm_spec');
@@ -870,7 +977,8 @@ function parseNeonetPageHtml(
         }`;
 
     const safeDetailGbn = isValidOfferingsGbn(rowOfferingsGbn) ? rowOfferingsGbn : 'AT';
-    const detailUrl = `${NEONET_DETAIL_BASE_URL}?select_menu=A&offerings_cd=${offeringId}&offerings_gbn=${safeDetailGbn}&offer_gbn=${offerGbn}&agency_cd=${NEONET_AGENCY_CD}`;
+    const safeAgencyCd = isValidAgencyCd(agencyCd) ? agencyCd : NEONET_AGENCY_CD;
+    const detailUrl = `${NEONET_DETAIL_BASE_URL}?select_menu=A&offerings_cd=${offeringId}&offerings_gbn=${safeDetailGbn}&offer_gbn=${effectiveOfferGbn}&agency_cd=${safeAgencyCd}`;
 
     items.push({
       id: `NN-${offeringId}`,
@@ -886,7 +994,10 @@ function parseNeonetPageHtml(
       supplyAreaPyeong,
       supplyAreaSqm: areaSqm > 0 ? areaSqm : undefined,
       dongLabel: dongLabel || undefined,
-      propertyName: categoryMapped.isNonApartment ? shortPropertyName : undefined,
+      propertyName:
+        categoryMapped.isNonApartment || categoryMapped.isOtherApartment
+          ? shortPropertyName
+          : undefined,
       locationDong: locationDong || undefined,
       offeringsGbn: safeDetailGbn,
       floorText,
@@ -983,49 +1094,77 @@ async function runNeonetSync(syncType: NeonetSyncType): Promise<NeonetCacheState
     const now = Date.now();
     const deduped = new Map<string, PropertyListing>();
 
-    // Fetch AT/P page 1 first to discover all active sidebar categories (AT, OP, 상가, 빌라, etc.)
-    let seedHtml = '';
+    // Seed from Home.neo?select_menu=M first to discover live agency_cd and active sidebar menus
+    let homeHtml = '';
     try {
-      seedHtml = await fetchNeonetHtml('P', 'AT', 1);
-    } catch {
-      seedHtml = '';
+      homeHtml = await fetchNeonetHomeHtml();
+    } catch (err) {
+      console.warn('Neonet Home.neo seed fetch failed, falling back to OfferingsList:', err);
     }
 
-    const targets = extractNeonetSidebarTargets(seedHtml);
+    const agencyCd = extractAgencyCdFromHtml(homeHtml);
 
-    const perTargetResults = await Promise.all(
-      targets.map(async ({ offeringsGbn, offerGbn }) => {
-        const targetDeal: DealType = offerGbn === 'P' ? '매매' : offerGbn === 'L' ? '전세' : '월세';
-        try {
-          const html1 =
-            offeringsGbn === 'AT' && offerGbn === 'P' && seedHtml
-              ? seedHtml
-              : await fetchNeonetHtml(offerGbn, offeringsGbn, 1);
-          const parsed1 = parseNeonetPageHtml(html1, offerGbn, offeringsGbn);
-          const collected = [...parsed1.items];
-          const extraPages = parsed1.pageNumbers.filter((p) => p > 1);
-          if (extraPages.length > 0) {
-            const extraHtmls = await Promise.all(
-              extraPages.map((p) => fetchNeonetHtml(offerGbn, offeringsGbn, p).catch(() => ''))
-            );
-            for (const extraHtml of extraHtmls) {
-              if (extraHtml) {
-                collected.push(...parseNeonetPageHtml(extraHtml, offerGbn, offeringsGbn).items);
+    let seedListHtml = '';
+    try {
+      seedListHtml = await fetchNeonetHtml('P', 'AT', 1, agencyCd);
+    } catch (err) {
+      console.warn('Neonet AT/P page 1 seed fetch failed:', err);
+    }
+
+    const targets = extractNeonetSidebarTargets(`${homeHtml}\n${seedListHtml}`);
+    let succeededTargets = 0;
+    let lastError: unknown = null;
+
+    // Fetch targets with bounded concurrency (2 at a time) so upstream Korean servers never drop bursts
+    const perTargetResults: PropertyListing[][] = [];
+    for (let i = 0; i < targets.length; i += 2) {
+      const batch = targets.slice(i, i + 2);
+      const batchResults = await Promise.all(
+        batch.map(async ({ offeringsGbn, offerGbn }) => {
+          const targetDeal: DealType =
+            offerGbn === 'P' ? '매매' : offerGbn === 'L' ? '전세' : '월세';
+          try {
+            const html1 =
+              offeringsGbn === 'AT' && offerGbn === 'P' && seedListHtml
+                ? seedListHtml
+                : await fetchNeonetHtml(offerGbn, offeringsGbn, 1, agencyCd);
+            succeededTargets += 1;
+            const parsed1 = parseNeonetPageHtml(html1, offerGbn, offeringsGbn, agencyCd);
+            const collected = [...parsed1.items];
+            const extraPages = parsed1.pageNumbers.filter((p) => p > 1);
+            for (const p of extraPages) {
+              try {
+                const extraHtml = await fetchNeonetHtml(offerGbn, offeringsGbn, p, agencyCd);
+                if (extraHtml) {
+                  collected.push(
+                    ...parseNeonetPageHtml(extraHtml, offerGbn, offeringsGbn, agencyCd).items
+                  );
+                }
+              } catch (pageErr) {
+                console.warn(`Neonet page fetch failed (${offeringsGbn}/${offerGbn} p${p}):`, pageErr);
               }
             }
+            return collected;
+          } catch (targetErr) {
+            lastError = targetErr;
+            console.warn(`Neonet target fetch failed (${offeringsGbn}/${offerGbn}):`, targetErr);
+            return (neonetCache?.listings ?? []).filter((item) => {
+              const sameGbn = (item.offeringsGbn ?? 'AT').toUpperCase() === offeringsGbn;
+              if (!sameGbn) return false;
+              return offerGbn === 'P'
+                ? item.dealType === '매매' || item.dealType === '재건축'
+                : item.dealType === targetDeal;
+            });
           }
-          return collected;
-        } catch {
-          return (neonetCache?.listings ?? []).filter((item) => {
-            const sameGbn = (item.offeringsGbn ?? 'AT').toUpperCase() === offeringsGbn;
-            if (!sameGbn) return false;
-            return offerGbn === 'P'
-              ? item.dealType === '매매' || item.dealType === '재건축'
-              : item.dealType === targetDeal;
-          });
-        }
-      })
-    );
+        })
+      );
+      perTargetResults.push(...batchResults);
+    }
+
+    if (succeededTargets === 0) {
+      const reason = lastError instanceof Error ? lastError.message : 'upstream unreachable';
+      throw new Error(`부동산뱅크(${NEONET_HOST}) 연결 실패: ${reason}`);
+    }
 
     for (const list of perTargetResults) {
       for (const item of list) {
@@ -1064,17 +1203,28 @@ async function runNeonetSync(syncType: NeonetSyncType): Promise<NeonetCacheState
   }
 }
 
-async function getScheduledNeonetListings(): Promise<NeonetCacheState> {
+async function getScheduledNeonetListings(forceRefresh = false): Promise<NeonetCacheState> {
   const now = Date.now();
   const { mostRecentSevenAmMs } = getSevenAmKstBounds(now);
   const cached = neonetCache;
 
-  if (
-    !cached ||
-    cached.listings.length === 0 ||
-    cached.fetchedAt < mostRecentSevenAmMs
-  ) {
+  if (forceRefresh) {
+    return runNeonetSync('manual-public');
+  }
+
+  const isBeforeTodaySevenAm = !cached || cached.fetchedAt < mostRecentSevenAmMs;
+  const isOlderThanAutoTtl = !cached || now - cached.fetchedAt >= NEONET_AUTO_REFRESH_TTL_MS;
+
+  if (!cached || cached.listings.length === 0 || isBeforeTodaySevenAm) {
     return runNeonetSync('auto-07am');
+  }
+  if (isOlderThanAutoTtl) {
+    try {
+      return await runNeonetSync('auto-interval');
+    } catch (err) {
+      console.warn('Auto-interval Neonet refresh failed, serving cached listings:', err);
+      return cached;
+    }
   }
   return cached;
 }
@@ -1091,8 +1241,8 @@ function scheduleDailySevenAmNeonetSync(): void {
   dailyNeonetTimer = setTimeout(async () => {
     try {
       await runNeonetSync('auto-07am');
-    } catch {
-      // Next incoming request or next day schedule will retry cleanly
+    } catch (err) {
+      console.warn('Scheduled 07:00 KST Neonet sync failed, will retry on next request:', err);
     } finally {
       scheduleDailySevenAmNeonetSync();
     }
@@ -1102,16 +1252,37 @@ function scheduleDailySevenAmNeonetSync(): void {
   if (typeof dailyNeonetTimer.unref === 'function') {
     dailyNeonetTimer.unref();
   }
+
+  // Also keep a lightweight 10-minute background auto-sync while the server instance is warm
+  if (!periodicNeonetTimer) {
+    periodicNeonetTimer = setInterval(() => {
+      void runNeonetSync('auto-interval').catch((err) => {
+        console.warn('Periodic 10-min Neonet sync failed:', err);
+      });
+    }, NEONET_AUTO_REFRESH_TTL_MS);
+    if (typeof periodicNeonetTimer.unref === 'function') {
+      periodicNeonetTimer.unref();
+    }
+  }
 }
 
 async function startServer() {
   const app = express();
+  app.set('trust proxy', 1);
   app.use(express.json({ limit: '100kb' }));
 
-  // Start daily 07:00 KST automatic sync scheduler and ensure today's 07:00 sync is warm
+  // Prevent browser/CDN/proxy caching on all live API endpoints in deployed environments
+  app.use('/api', (_req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Expires', '0');
+    next();
+  });
+
+  // Start daily 07:00 KST + 10-minute automatic sync scheduler and warm cache on boot
   scheduleDailySevenAmNeonetSync();
-  void getScheduledNeonetListings().catch(() => {
-    // Non-fatal on startup; will retry on first request
+  void getScheduledNeonetListings().catch((err) => {
+    console.warn('Initial Neonet warmup sync failed, will retry on request:', err);
   });
 
   // Public API: Get staff-managed listings (strips private buildingDong/unitHo fields)
@@ -1123,24 +1294,39 @@ async function startServer() {
     res.json({ listings: publicListings });
   });
 
-  // Public API: Get daily 07:00 KST synchronized Neonet offerings (applies admin edits/exclusions, strips private fields)
-  app.get('/api/neonet-listings', async (_req, res) => {
+  // Public API: Get auto-synchronized Neonet offerings (supports ?refresh=1 for manual sync with short cooldown)
+  app.get('/api/neonet-listings', async (req, res) => {
+    const wantsManualRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
     try {
-      const result = await getScheduledNeonetListings();
+      let result: NeonetCacheState;
+      if (wantsManualRefresh) {
+        const now = Date.now();
+        if (neonetCache && now - lastPublicManualSyncMs < PUBLIC_MANUAL_REFRESH_COOLDOWN_MS) {
+          result = neonetCache;
+        } else {
+          lastPublicManualSyncMs = now;
+          result = await getScheduledNeonetListings(true);
+        }
+      } else {
+        result = await getScheduledNeonetListings(false);
+      }
+
       const publicNeonet = applyNeonetOverrides(result.listings, false);
       const { nextSevenAmMs } = getSevenAmKstBounds(Date.now());
       res.json({
         listings: publicNeonet,
+        count: publicNeonet.length,
         syncedAt: result.syncedAtLabel,
         nextAutoSyncAt: formatKstTimestamp(nextSevenAmMs),
         lastSyncType: result.lastSyncType,
-        sourceUrl: `${NEONET_LIST_BASE_URL}?select_menu=A&offer_gbn=P&offerings_gbn=AT&agency_cd=${NEONET_AGENCY_CD}&page=1`,
+        sourceUrl: NEONET_HOME_URL,
       });
-    } catch {
+    } catch (err) {
+      console.error('GET /api/neonet-listings failed:', err);
       res.status(502).json({
         listings: applyNeonetOverrides(neonetCache?.listings ?? [], false),
         syncedAt: neonetCache?.syncedAtLabel ?? '',
-        error: '실시간 매물 목록을 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.',
+        error: '부동산뱅크 실시간 매물 동기화에 실패했습니다. 잠시 후 다시 시도해 주세요.',
       });
     }
   });
@@ -1459,7 +1645,8 @@ async function startServer() {
   });
 
   // Vite middleware for dev / static serving for production
-  if (process.env.NODE_ENV !== 'production') {
+  if (!IS_PRODUCTION) {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
@@ -1474,7 +1661,7 @@ async function startServer() {
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Server listening on http://localhost:${PORT}`);
+    console.log(`Server listening on http://0.0.0.0:${PORT} (production=${IS_PRODUCTION})`);
   });
 }
 

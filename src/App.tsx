@@ -41,6 +41,8 @@ export default function App() {
   const [neonetListings, setNeonetListings] = useState<PropertyListing[]>([]);
   const [neonetLoading, setNeonetLoading] = useState(true);
   const [neonetSyncedAt, setNeonetSyncedAt] = useState('');
+  const [neonetSyncNotice, setNeonetSyncNotice] = useState<string | null>(null);
+  const [neonetSyncError, setNeonetSyncError] = useState<string | null>(null);
   const [selectedComplex, setSelectedComplex] = useState<ComplexId | '전체'>('전체');
   const [selectedDealType, setSelectedDealType] = useState<DealType | '전체'>('전체');
   const [activeListing, setActiveListing] = useState<PropertyListing | null>(null);
@@ -60,7 +62,9 @@ export default function App() {
 
   const loadListings = useCallback(async () => {
     try {
-      const res = await fetch('/api/listings');
+      const res = await fetch(`/api/listings?_t=${Date.now()}`, {
+        cache: 'no-store',
+      });
       if (!res.ok) return;
       const data = (await res.json()) as { listings?: PropertyListing[] };
       if (Array.isArray(data.listings)) {
@@ -71,31 +75,73 @@ export default function App() {
     }
   }, []);
 
-  const loadNeonetListings = useCallback(async () => {
+  const loadNeonetListings = useCallback(async (forceRefresh = false) => {
     setNeonetLoading(true);
+    if (forceRefresh) {
+      setNeonetSyncError(null);
+      setNeonetSyncNotice(null);
+    }
     try {
-      const res = await fetch('/api/neonet-listings');
-      if (!res.ok) return;
-      const data = (await res.json()) as {
+      const query = forceRefresh ? `?refresh=1&_t=${Date.now()}` : `?_t=${Date.now()}`;
+      const res = await fetch(`/api/neonet-listings${query}`, {
+        cache: 'no-store',
+      });
+      const data = (await res.json().catch(() => ({}))) as {
         listings?: PropertyListing[];
         syncedAt?: string;
+        error?: string;
       };
       if (Array.isArray(data.listings)) {
         setNeonetListings(data.listings);
       }
-      if (typeof data.syncedAt === 'string') {
+      if (typeof data.syncedAt === 'string' && data.syncedAt) {
         setNeonetSyncedAt(data.syncedAt);
       }
+      if (!res.ok) {
+        if (forceRefresh) {
+          setNeonetSyncError(
+            data.error || '부동산뱅크 실시간 매물 동기화에 실패했습니다. 잠시 후 다시 시도해 주세요.'
+          );
+        }
+        return;
+      }
+      setNeonetSyncError(null);
+      if (forceRefresh) {
+        const count = Array.isArray(data.listings) ? data.listings.length : 0;
+        setNeonetSyncNotice(`부동산뱅크 최신 매물 ${count}건 동기화를 완료했습니다.`);
+        window.setTimeout(() => setNeonetSyncNotice(null), 4000);
+      }
     } catch {
-      // Keep existing listings cleanly if neonet upstream is momentarily unreachable
+      if (forceRefresh) {
+        setNeonetSyncError('서버와 연결하지 못했습니다. 잠시 후 다시 시도해 주세요.');
+      }
     } finally {
       setNeonetLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    loadListings();
-    loadNeonetListings();
+    void loadListings();
+    void loadNeonetListings(false);
+
+    // Automatically keep deployed homepage listings synced every 10 minutes
+    const autoSyncTimer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void loadNeonetListings(false);
+      }
+    }, 10 * 60 * 1000);
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        void loadNeonetListings(false);
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    return () => {
+      window.clearInterval(autoSyncTimer);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
   }, [loadListings, loadNeonetListings]);
 
   useEffect(() => {
@@ -304,7 +350,10 @@ export default function App() {
           listings={mergedListings}
           neonetLoading={neonetLoading}
           neonetSyncedAt={neonetSyncedAt}
-          onSyncCheck={loadNeonetListings}
+          neonetSyncNotice={neonetSyncNotice}
+          neonetSyncError={neonetSyncError}
+          onSyncCheck={() => void loadNeonetListings(false)}
+          onManualSync={() => void loadNeonetListings(true)}
           selectedComplex={selectedComplex}
           onSelectComplex={setSelectedComplex}
           selectedDealType={selectedDealType}

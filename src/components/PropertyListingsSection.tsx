@@ -4,6 +4,7 @@ import {
   ChevronLeft,
   ChevronRight,
   ExternalLink,
+  RefreshCw,
   RotateCcw,
   Search,
   SlidersHorizontal,
@@ -95,7 +96,10 @@ interface PropertyListingsSectionProps {
   listings: PropertyListing[];
   neonetLoading: boolean;
   neonetSyncedAt: string;
+  neonetSyncNotice?: string | null;
+  neonetSyncError?: string | null;
   onSyncCheck: () => void;
+  onManualSync: () => void;
   selectedComplex: ComplexId | '전체';
   onSelectComplex: (complex: ComplexId | '전체') => void;
   selectedDealType: DealType | '전체';
@@ -114,6 +118,7 @@ const COMPLEX_ORDER: ComplexId[] = [
   '2단지',
   '4단지',
   '5단지',
+  '그외 아파트',
   '오피스텔',
   '상가',
   '빌라',
@@ -122,9 +127,10 @@ const COMPLEX_ORDER: ComplexId[] = [
 const EXTRA_CATEGORY_META: Partial<
   Record<ComplexId, { orderLabel: string; name: string; households: string }>
 > = {
-  오피스텔: { orderLabel: '06', name: '오피스텔', households: '' },
-  상가: { orderLabel: '07', name: '상가', households: '' },
-  빌라: { orderLabel: '08', name: '빌라', households: '' },
+  '그외 아파트': { orderLabel: '06', name: '그외 아파트', households: '' },
+  오피스텔: { orderLabel: '07', name: '오피스텔', households: '' },
+  상가: { orderLabel: '08', name: '상가', households: '' },
+  빌라: { orderLabel: '09', name: '빌라', households: '' },
 };
 
 const COMPLEX_OPTIONS: { id: ComplexId | '전체'; label: string }[] = [
@@ -134,6 +140,7 @@ const COMPLEX_OPTIONS: { id: ComplexId | '전체'; label: string }[] = [
   { id: '2단지', label: '2단지 리센츠' },
   { id: '4단지', label: '4단지 레이크팰리스' },
   { id: '5단지', label: '5단지 주공5단지' },
+  { id: '그외 아파트', label: '그외 아파트' },
   { id: '오피스텔', label: '오피스텔' },
   { id: '상가', label: '상가' },
   { id: '빌라', label: '빌라' },
@@ -153,7 +160,10 @@ export function PropertyListingsSection({
   listings,
   neonetLoading,
   neonetSyncedAt,
+  neonetSyncNotice,
+  neonetSyncError,
   onSyncCheck,
+  onManualSync,
   selectedComplex,
   onSelectComplex,
   selectedDealType,
@@ -181,6 +191,7 @@ export function PropertyListingsSection({
       '3단지': 0,
       '4단지': 0,
       '5단지': 0,
+      '그외 아파트': 0,
       오피스텔: 0,
       상가: 0,
       빌라: 0,
@@ -360,7 +371,7 @@ export function PropertyListingsSection({
               홈런 추천 매물 아카이브
             </p>
             <h2 className="font-[Arial] text-[24px] font-semibold text-forest-950 tracking-tight">
-              잠실 1~5단지 · 오피스텔 · 상가 · 빌라 매물
+              잠실 1~5단지 · 그외 아파트 · 오피스텔 · 상가 · 빌라 매물
             </h2>
           </div>
 
@@ -515,7 +526,7 @@ export function PropertyListingsSection({
         </div>
 
         {/* Summary Count & Source Reference Line */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-6 text-sm text-ink-500">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-6 text-sm text-ink-500">
           <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
             <span className="font-bold">
               {showSavedOnly ? '동기화 관심 매물 ' : '전체 '}
@@ -530,23 +541,49 @@ export function PropertyListingsSection({
                 <span aria-hidden="true">·</span>
                 <span className="text-[14px] font-bold text-ink-500 tabular-nums">
                   {neonetLoading
-                    ? '부동산뱅크 매물 확인 중...'
-                    : `매일 07:00 자동 동기화 (최근 ${neonetSyncedAt})`}
+                    ? '부동산뱅크 실시간 매물 동기화 중...'
+                    : `자동 동기화 (최근 ${neonetSyncedAt})`}
                 </span>
               </>
             )}
           </div>
 
-          <a
-            href={neonetOriginUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-medium text-forest-800 hover:text-forest-950 transition-colors whitespace-nowrap self-start sm:self-auto"
-          >
-            <span className="text-[16px] font-bold">부동산뱅크 매물 원문 전체 보기</span>
-            <ExternalLink className="w-3.5 h-3.5" />
-          </a>
+          <div className="flex flex-wrap items-center gap-3 self-start sm:self-auto">
+            <button
+              type="button"
+              onClick={onManualSync}
+              disabled={neonetLoading}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-[14px] font-bold text-forest-900 bg-beige-100 hover:bg-beige-200 border border-beige-300 hover:border-forest-600 disabled:opacity-60 rounded-md transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${neonetLoading ? 'animate-spin' : ''}`} />
+              <span>{neonetLoading ? '갱신 중...' : '매물 수동 갱신'}</span>
+            </button>
+
+            <a
+              href={neonetOriginUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-medium text-forest-800 hover:text-forest-950 transition-colors whitespace-nowrap"
+            >
+              <span className="text-[16px] font-bold">부동산뱅크 매물 원문 전체 보기</span>
+              <ExternalLink className="w-3.5 h-3.5" />
+            </a>
+          </div>
         </div>
+
+        {neonetSyncNotice && (
+          <p className="mb-6 text-sm font-semibold text-forest-900 bg-forest-100 border border-forest-200 rounded-md px-4 py-2.5">
+            {neonetSyncNotice}
+          </p>
+        )}
+        {neonetSyncError && (
+          <p
+            role="alert"
+            className="mb-6 text-sm font-semibold text-red-800 bg-red-50 border border-red-200 rounded-md px-4 py-2.5"
+          >
+            {neonetSyncError}
+          </p>
+        )}
 
         {/* Per-Complex Grouped Listing Tables */}
         {groupedByComplex.length === 0 ? (
@@ -657,11 +694,13 @@ export function PropertyListingsSection({
                           <th className="py-3.5 px-4 whitespace-nowrap">공급면적 (평형)</th>
                           <th className="py-3.5 px-4 whitespace-nowrap">매물가</th>
                           <th className="py-3.5 px-4 whitespace-nowrap">
-                            {group.complexId === '오피스텔' ||
-                            group.complexId === '상가' ||
-                            group.complexId === '빌라'
-                              ? '건물명 / 층'
-                              : '동 / 층'}
+                            {group.complexId === '그외 아파트'
+                              ? '아파트명 / 동 · 층'
+                              : group.complexId === '오피스텔' ||
+                                  group.complexId === '상가' ||
+                                  group.complexId === '빌라'
+                                ? '건물명 / 층'
+                                : '동 / 층'}
                           </th>
                           <th className="py-3.5 px-4 min-w-[240px]">매물 특징 · 현장 메모</th>
                           <th className="py-3.5 px-4 text-right whitespace-nowrap">상담 · 확인</th>
@@ -675,10 +714,19 @@ export function PropertyListingsSection({
                             ? `${listing.supplyAreaSqm}㎡ (${listing.supplyAreaPyeong}평)`
                             : `${listing.supplyAreaPyeong}평 (전용 ${listing.exclusiveAreaSqm}㎡)`;
                           const primaryLocLabel =
-                            listing.dongLabel ||
-                            (listing.propertyName
-                              ? `${listing.propertyName}${listing.locationDong ? ` (${listing.locationDong})` : ''}`
-                              : '');
+                            group.complexId === '그외 아파트'
+                              ? [
+                                  listing.propertyName
+                                    ? `${listing.propertyName}${listing.locationDong ? ` (${listing.locationDong})` : ''}`
+                                    : '',
+                                  listing.dongLabel ?? '',
+                                ]
+                                  .filter(Boolean)
+                                  .join(' ')
+                              : listing.dongLabel ||
+                                (listing.propertyName
+                                  ? `${listing.propertyName}${listing.locationDong ? ` (${listing.locationDong})` : ''}`
+                                  : '');
 
                           return (
                             <tr
